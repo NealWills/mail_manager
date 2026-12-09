@@ -482,6 +482,11 @@ def session_status(request: Request):
     return {"authenticated": bool(session), "email": session["email"] if session else None}
 
 
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "mailmanager"}
+
+
 @app.post("/api/logout")
 def logout(request: Request):
     session_id = request.cookies.get(SESSION_COOKIE)
