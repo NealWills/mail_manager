@@ -6,6 +6,9 @@ import smtplib
 import ssl
 import uuid
 import logging
+import sqlite3
+import time
+import base64
 from urllib.parse import quote
 from email import policy
 from email.header import decode_header, make_header
@@ -35,6 +38,33 @@ SESSION_TTL_SECONDS = 8 * 60 * 60
 sessions: dict[str, dict[str, Any]] = {}
 logger = logging.getLogger("mailmanager")
 
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+SESSION_STORE = DATA_DIR / "sessions.db"
+
+try:
+    SESSION_STORE.chmod(0o600)
+except (PermissionError, FileNotFoundError):
+    pass
+
+with sqlite3.connect(SESSION_STORE) as db:
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            password TEXT NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+        """
+    )
+    db.commit()
+
+try:
+    SESSION_STORE.chmod(0o600)
+except (PermissionError, OSError):
+    pass
+
 app = FastAPI(title="MailManager")
 
 
@@ -53,7 +83,32 @@ def get_session(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail="Not signed in")
     session = sessions.get(session_id)
     if not session:
-        raise HTTPException(status_code=401, detail="Not signed in")
+        with sqlite3.connect(SESSION_STORE) as db:
+            row = db.execute(
+                "SELECT email, password, expires_at FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        if not row or int(row[2]) <= int(time.time()):
+            raise HTTPException(status_code=401, detail="Not signed in")
+        session = {
+            "email": row[0],
+            "password": row[1],
+            "imap": None,
+        }
+        sessions[session_id] = session
+
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    with sqlite3.connect(SESSION_STORE) as db:
+        db.execute(
+            "UPDATE sessions SET expires_at = ? WHERE id = ?",
+            (expires_at, session_id),
+        )
+        db.commit()
+        db.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?",
+            (int(time.time()),),
+        )
+        db.commit()
     return session
 
 
@@ -159,7 +214,35 @@ def parse_folder_name(name_bytes: bytes) -> str:
     if name.startswith('"') and name.endswith('"'):
         name = name[1:-1]
     name = name.replace("\\\"", "\"").replace("\\\\", "\\")
-    return name
+    return decode_modified_utf7(name)
+
+
+def decode_modified_utf7(value: str) -> str:
+    result: list[str] = []
+    index = 0
+    while index < len(value):
+        ampersand = value.find("&", index)
+        if ampersand < 0:
+            result.append(value[index:])
+            break
+        result.append(value[index:ampersand])
+        dash = value.find("-", ampersand + 1)
+        if dash < 0:
+            result.append(value[ampersand:])
+            break
+        token = value[ampersand + 1:dash]
+        if token == "":
+            result.append("&")
+        else:
+            encoded = token.replace(",", "/")
+            encoded += "=" * ((4 - len(encoded) % 4) % 4)
+            try:
+                decoded = base64.b64decode(encoded, altchars=b"+/")
+                result.append(decoded.decode("utf-16-be"))
+            except (ValueError, UnicodeDecodeError, base64.binascii.Error):
+                result.append(value[ampersand:dash + 1])
+        index = dash + 1
+    return "".join(result)
 
 
 def list_folders(imap: imaplib.IMAP4_SSL) -> list[dict[str, Any]]:
@@ -476,6 +559,13 @@ def login(payload: LoginRequest):
         "password": password,
         "imap": imap,
     }
+    expires_at = int(time.time()) + SESSION_TTL_SECONDS
+    with sqlite3.connect(SESSION_STORE) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO sessions (id, email, password, expires_at) VALUES (?, ?, ?, ?)",
+            (session_id, email, password, expires_at),
+        )
+        db.commit()
     response = JSONResponse({"email": email})
     response.set_cookie(
         key=SESSION_COOKIE,
@@ -505,11 +595,15 @@ def health():
 def logout(request: Request):
     session_id = request.cookies.get(SESSION_COOKIE)
     session = sessions.pop(session_id, None) if session_id else None
-    if session:
+    if session and session.get("imap") is not None:
         try:
             session["imap"].logout()
-        except (imaplib.IMAP4.error, OSError):
+        except (AttributeError, imaplib.IMAP4.error, OSError):
             pass
+    if session_id:
+        with sqlite3.connect(SESSION_STORE) as db:
+            db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            db.commit()
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response

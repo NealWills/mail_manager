@@ -225,7 +225,11 @@
 }
 
 .folder-list {
+  min-height: 0;
+  flex: 1;
   display: grid;
+  align-content: start;
+  overflow-y: auto;
   gap: 3px;
   padding: 0 10px;
 }
