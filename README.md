@@ -71,6 +71,19 @@ npm run build
 .venv/bin/gunicorn server.main:app --workers 1 --worker-class uvicorn.workers.UvicornWorker --bind 127.0.0.1:3001 --timeout 120
 ```
 
+If FastAPI or the other dependencies are missing in the Python environment used
+by BaoTa, install them against the exact interpreter explicitly:
+
+```bash
+/www/server/pyporject_evn/versions/3.14.6/bin/python -m pip install --upgrade pip
+/www/server/pyporject_evn/versions/3.14.6/bin/python -m pip install -r requirements.txt
+/www/server/pyporject_evn/versions/3.14.6/bin/python -c "import fastapi, uvicorn, gunicorn, multipart; print('Python dependencies OK')"
+```
+
+Do not use a separate Django package installer or `pip install django` for this
+project. If BaoTa offers a framework list, leave it as the project-independent
+Gunicorn/ASGI mode and install only `requirements.txt`.
+
 Configure the reverse proxy for `mailManager.aoiiiiyuki.work` to forward requests to `127.0.0.1:3001`. Use HTTPS on the public domain.
 
 For BaoTa/Nginx, use the proxy block from
