@@ -1,4 +1,4 @@
-fastapi>=0.115,<1
-uvicorn>=0.34,<1
-python-multipart>=0.0.20,<1
-gunicorn>=23,<24
+fastapi==0.165.2
+uvicorn==0.56.0
+python-multipart==0.0.34
+gunicorn==27.0.1
