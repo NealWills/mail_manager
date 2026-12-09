@@ -77,6 +77,18 @@ def ensure_imap(session: dict[str, Any]) -> imaplib.IMAP4_SSL:
     return imap
 
 
+def reconnect_imap(session: dict[str, Any]) -> imaplib.IMAP4_SSL:
+    old_imap = session.get("imap")
+    if old_imap is not None:
+        try:
+            old_imap.shutdown()
+        except (AttributeError, imaplib.IMAP4.error, OSError):
+            pass
+    imap = connect_imap(session["email"], session["password"])
+    session["imap"] = imap
+    return imap
+
+
 def decode_header_value(value: str | None) -> str:
     if not value:
         return ""
@@ -571,11 +583,15 @@ def messages(request: Request, folder: str = "INBOX", page: int = 1, limit: int 
 @app.get("/api/messages/{uid}")
 def message_detail(request: Request, uid: int, folder: str = "INBOX"):
     session = get_session(request)
-    imap = ensure_imap(session)
     if uid < 1:
         raise HTTPException(status_code=400, detail="Invalid message UID")
     try:
-        message = fetch_raw_message(imap, folder, uid)
+        imap = ensure_imap(session)
+        try:
+            message = fetch_raw_message(imap, folder, uid)
+        except (imaplib.IMAP4.error, OSError, ssl.SSLError):
+            imap = reconnect_imap(session)
+            message = fetch_raw_message(imap, folder, uid)
         if message is None:
             raise HTTPException(status_code=404, detail="Message not found")
         html_part = get_message_part(message, "text/html")
