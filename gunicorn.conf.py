@@ -10,17 +10,12 @@ workers = 1
 threads = 2
 worker_class = "uvicorn.workers.UvicornWorker"
 bind = os.environ.get("MAILMANAGER_BIND", "127.0.0.1:3001")
-user = "www"
+if os.environ.get("MAILMANAGER_USER"):
+    user = os.environ["MAILMANAGER_USER"]
 
 pidfile = os.path.join(chdir, "gunicorn.pid")
-accesslog = (
-    "/www/wwwlogs/python/"
-    "mailManager_aoiiiiyuki_work/gunicorn_acess.log"
-)
-errorlog = (
-    "/www/wwwlogs/python/"
-    "mailManager_aoiiiiyuki_work/gunicorn_error.log"
-)
+accesslog = os.environ.get("MAILMANAGER_ACCESS_LOG", "-")
+errorlog = os.environ.get("MAILMANAGER_ERROR_LOG", "-")
 loglevel = "info"
 
 timeout = 120

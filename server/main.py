@@ -17,7 +17,8 @@ from email.utils import formatdate, getaddresses
 from pathlib import Path
 from typing import Any
 
-import bleach
+from html import escape as html_escape
+from html.parser import HTMLParser
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
@@ -232,65 +233,204 @@ def attachment_parts(message: Message) -> list[tuple[Message, str, str, bytes]]:
 
 
 def sanitize_html(html: str) -> str:
-    allowed_tags = set(
-        bleach.sanitizer.ALLOWED_TAGS
-    ) | {
-        "html",
-        "head",
-        "body",
-        "style",
-        "table",
-        "thead",
-        "tbody",
-        "tfoot",
-        "tr",
-        "td",
-        "th",
-        "div",
-        "span",
-        "p",
+    allowed_tags = {
+        "a",
+        "abbr",
+        "address",
+        "article",
+        "aside",
+        "b",
+        "bdi",
+        "bdo",
+        "blockquote",
         "br",
-        "hr",
-        "img",
+        "caption",
+        "cite",
+        "code",
+        "col",
+        "colgroup",
+        "data",
+        "dd",
+        "del",
+        "details",
+        "dfn",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
         "h1",
         "h2",
         "h3",
         "h4",
         "h5",
         "h6",
-        "section",
-        "article",
         "header",
-        "footer",
+        "hr",
+        "html",
+        "head",
+        "body",
+        "img",
+        "kbd",
+        "label",
+        "legend",
+        "li",
+        "main",
+        "mark",
+        "nav",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "pre",
+        "q",
+        "s",
+        "samp",
+        "section",
+        "small",
+        "span",
+        "strike",
+        "strong",
+        "sub",
+        "summary",
+        "sup",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "time",
+        "tr",
+        "u",
+        "ul",
+        "var",
+        "wbr",
         "center",
     }
-    allowed_attributes: dict[str, set[str]] = {
-        "*": {
-            "class",
-            "style",
-            "title",
-            "align",
-            "valign",
-            "width",
-            "height",
-            "border",
-            "cellpadding",
-            "cellspacing",
-            "colspan",
-            "rowspan",
-            "bgcolor",
-            "color",
-        },
-        "a": {"href", "title", "target", "rel"},
-        "img": {"src", "alt", "title", "width", "height"},
+    universal_attributes = {
+        "class",
+        "title",
+        "align",
+        "valign",
+        "width",
+        "height",
+        "border",
+        "cellpadding",
+        "cellspacing",
+        "colspan",
+        "rowspan",
+        "bgcolor",
+        "color",
     }
-    cleaned = bleach.clean(
-        html,
-        tags=allowed_tags,
-        attributes=allowed_attributes,
-        protocols={"http", "https", "mailto", "cid", "data"},
-        strip=True,
-    )
+    blocked_tags = {
+        "script",
+        "style",
+        "iframe",
+        "object",
+        "embed",
+        "form",
+        "input",
+        "button",
+        "meta",
+        "link",
+        "base",
+    }
+    void_tags = {
+        "area",
+        "br",
+        "col",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+
+    class MailHtmlSanitizer(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.output: list[str] = []
+            self.blocked_depth = 0
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag = tag.lower()
+            if tag in blocked_tags:
+                self.blocked_depth += 1
+                return
+            if self.blocked_depth:
+                return
+            if tag not in allowed_tags:
+                return
+
+            allowed_attributes = universal_attributes.copy()
+            if tag == "a":
+                allowed_attributes.update({"href", "target", "rel"})
+            elif tag == "img":
+                allowed_attributes.update({"src", "alt"})
+
+            safe_attrs: list[str] = []
+            for name, value in attrs:
+                name = name.lower()
+                if name not in allowed_attributes:
+                    continue
+                if value is None:
+                    continue
+                if name in {"href", "src"}:
+                    lower_value = value.strip().lower()
+                    if name == "href":
+                        valid = (
+                            lower_value.startswith(("http://", "https://", "mailto:", "#", "//"))
+                        )
+                    else:
+                        valid = (
+                            lower_value.startswith(("http://", "https://", "//", "cid:", "data:image/"))
+                        )
+                    if not valid:
+                        continue
+                if name == "target":
+                    value = "_blank"
+                safe_attrs.append(f'{name}="{html_escape(value, quote=True)}"')
+
+            attr_text = f" {' '.join(safe_attrs)}" if safe_attrs else ""
+            self.output.append(f"<{tag}{attr_text}>")
+            if tag in void_tags:
+                self.output.append("")
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag = tag.lower()
+            if tag in blocked_tags or self.blocked_depth:
+                return
+            self.handle_starttag(tag, attrs)
+            if tag not in void_tags:
+                self.output.append(f"</{tag}>")
+
+        def handle_endtag(self, tag: str) -> None:
+            tag = tag.lower()
+            if tag in blocked_tags:
+                if self.blocked_depth:
+                    self.blocked_depth -= 1
+                return
+            if self.blocked_depth:
+                return
+            if tag in allowed_tags and tag not in void_tags:
+                self.output.append(f"</{tag}>")
+
+        def handle_data(self, data: str) -> None:
+            if not self.blocked_depth:
+                self.output.append(html_escape(data))
+
+    sanitizer = MailHtmlSanitizer()
+    sanitizer.feed(html)
+    sanitizer.close()
+    cleaned = "".join(sanitizer.output)
     return (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
