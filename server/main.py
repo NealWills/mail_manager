@@ -5,6 +5,7 @@ import re
 import smtplib
 import ssl
 import uuid
+import logging
 from urllib.parse import quote
 from email import policy
 from email.header import decode_header, make_header
@@ -32,6 +33,7 @@ SESSION_COOKIE = "mailmanager_session"
 SESSION_TTL_SECONDS = 8 * 60 * 60
 
 sessions: dict[str, dict[str, Any]] = {}
+logger = logging.getLogger("mailmanager")
 
 app = FastAPI(title="MailManager")
 
@@ -626,6 +628,9 @@ def message_detail(request: Request, uid: int, folder: str = "INBOX"):
         raise
     except (imaplib.IMAP4.error, OSError) as exc:
         raise HTTPException(status_code=500, detail=f"Could not open message: {exc}") from exc
+    except Exception as exc:
+        logger.exception("Unexpected message detail failure uid=%s folder=%s", uid, folder)
+        raise HTTPException(status_code=500, detail=f"Could not open message: {type(exc).__name__}: {exc}") from exc
 
 
 @app.get("/api/messages/{uid}/attachments/{attachment_index}/download")
